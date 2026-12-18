@@ -23,7 +23,7 @@ export function fontStack(name: string) {
           : 'Arial, sans-serif'
   return '"' + name + '", ' + fallback
 }
-function wrap(text: string, mm: number, font: string, size: number, bold = false) {
+export function wrap(text: string, mm: number, font: string, size: number, bold = false) {
   const lines: string[] = []
   if (context) context.font = (bold ? 'bold ' : '') + size + 'pt ' + fontStack(font)
   const fits = (s: string) =>
@@ -53,12 +53,13 @@ export function widths(l: Layout) {
   const main = Math.min(l.width, 297 - l.margin * 2 - 35 - cols.reduce((s, c) => s + c.width, 0))
   return [main, ...cols.map((c) => c.width)]
 }
-export function rowsForDays(sheet: Sheet, count: number) {
+export function rowsForDays(sheet: Sheet, count: number, firstColumn?: number) {
   const starts = sheet.rows.map((r) => first(sheet, r))
   const ranges = starts
     .map((start, i) => ({ start, end: start + sheet.rows[i].days }))
     .sort((a, b) => a.start - b.start)
   if (!ranges.length) ranges.push({ start: first(sheet), end: first(sheet) + 1 })
+  if (firstColumn !== undefined) ranges[0].start = firstColumn
   const windows: number[][] = []
   let end = -Infinity
   for (const r of ranges) {

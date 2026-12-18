@@ -9,10 +9,11 @@ type Props = {
   sheet: Sheet
   l: Layout
   p: Plan | null
+  custom?: { pages: React.ReactNode[]; notice: string }
   error: string
   resize?: (index: number, value: number) => void
 }
-export function Preview({ sheet, l, p, error, resize }: Props) {
+export function Preview({ custom, sheet, l, p, error, resize }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const [fit, setFit] = useState(0.7)
   const [zoom, setZoom] = useState<number>()
@@ -83,6 +84,18 @@ export function Preview({ sheet, l, p, error, resize }: Props) {
       </div>
       <div className="canvas" ref={frame}>
         {error && <p role="alert">{error}</p>}
+        {custom?.notice && <div className="notice photo-notice">{custom.notice}</div>}
+        {custom?.pages.map((page, index) => (
+          <div
+            className="surface"
+            key={index}
+            style={{ width: 297 * px * scale, height: 210 * px * scale }}
+          >
+            <article className="paper" style={{ transform: 'scale(' + scale + ')' }}>
+              {page}
+            </article>
+          </div>
+        ))}
         {p?.pages.map((page, index) => (
           <div
             className="surface"

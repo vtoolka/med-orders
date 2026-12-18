@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from 'react'
+import { lazy, Suspense, useState, useMemo, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ClipboardList,
@@ -50,8 +50,19 @@ import { Preview } from './Preview'
 import './style.css'
 import './paper.css'
 
+import type { Active } from './photo/types'
+
+const PhotoTools = lazy(() => import('./photo/Tools'))
+const flag = 'med-orders-photo-enabled'
 const tabs = ['Лист', 'Шаблоны', 'Оформление']
 function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
+  const [experiment, enable] = useState(() => localStorage.getItem(flag) === 'on')
+  const [photo, selectPhoto] = useState<Active>()
+  function choose(value?: Active, preview = true) {
+    selectPhoto(value)
+    changeTab(value ? 0 : 2)
+    show(!!value && preview && matchMedia('(max-width:800px)').matches)
+  }
   const [data, setData] = useState(initial.data)
   const [archive, setArchive] = useState(initial.sheets)
   const [sheet, setSheet] = useState<Sheet>(blank)
@@ -119,6 +130,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
   }
   function replace(a?: Archive, copy = false) {
     if (dirty.current && !confirm('Заменить несохранённый лист?')) return
+    if (a) selectPhoto(undefined)
     setSheet(a ? structuredClone(a.sheet) : blank())
     freeze(a ? structuredClone(a.layout) : undefined)
     read(copy ? undefined : a?.id)
@@ -155,13 +167,14 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
     return target ? sheet.rows.map((a) => (a.id === row.id ? row : a)) : [...sheet.rows, row]
   }
   const live = draft ? { ...sheet, rows: withRow(draft) } : sheet
-  const { p, error } = useMemo(() => {
+  const { p, error, custom } = useMemo(() => {
     try {
+      if (photo) return { p: null, error: '', custom: photo.render(live, photo.form) }
       return { p: plan(live, l), error: '' }
     } catch (e) {
       return { p: null, error: String((e as Error).message) }
     }
-  }, [live, l])
+  }, [live, l, photo])
   function resize(i: number, n: number) {
     if (!p) return
     if (!i) layoutChange({ width: Math.max(55, Math.min(155, n)) })
@@ -183,7 +196,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
   }
   const input = (key: keyof typeof labels) => {
     const f = l.fields.find((a) => a.key === key)!
-    const label = f.label || labels[key]
+    const label = photo ? labels[key] : f.label || labels[key]
     if (key === 'date' || key === 'start')
       return (
         <DateInput
@@ -215,7 +228,9 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
       </label>
     )
   }
-  const visible = l.fields.filter((f) => f.show).map((f) => f.key)
+  const visible: string[] = photo
+    ? Object.keys(photo.form.fields)
+    : l.fields.filter((f) => f.show).map((f) => f.key)
   return (
     <div className={'app ' + (mobile ? 'view' : '')}>
       {action && (
@@ -241,11 +256,13 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
           <CircleHelp />
           <span>Как пользоваться</span>
         </button>
-        <button className="outline word" disabled={!p} onClick={word}>
-          <FileText />
-          <span>Скачать </span>Word
-        </button>
-        <button className="primary" disabled={!p} onClick={() => window.print()}>
+        {!photo && (
+          <button className="outline word" disabled={!p} onClick={word}>
+            <FileText />
+            <span>Скачать </span>Word
+          </button>
+        )}
+        <button className="primary" disabled={!p && !custom} onClick={() => window.print()}>
           <Printer />
           Печать / PDF
         </button>
@@ -274,6 +291,33 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
         )}
         <div className="panel" ref={panel}>
           {failure && <p role="alert">{failure}</p>}
+          {!stored && tab === 2 && (
+            <label style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+              <input
+                type="checkbox"
+                checked={experiment}
+                onChange={(e) => {
+                  const on = e.target.checked
+                  localStorage.setItem(flag, on ? 'on' : 'off')
+                  enable(on)
+                  if (!on) selectPhoto(undefined)
+                }}
+              />
+              Импорт бланка с фото (эксперимент)
+            </label>
+          )}
+          {experiment && !stored && (tab === 2 || (tab === 0 && photo)) && (
+            <Suspense fallback={<p>Загрузка…</p>}>
+              <PhotoTools key={tab} active={photo} choose={choose} compact={tab === 0} />
+              {custom?.notice && <p className="notice mobile-photo-note">{custom.notice}</p>}
+              {photo && error && (
+                <p className="mobile-photo-note" role="alert">
+                  {error}
+                </p>
+              )}
+              <hr />
+            </Suspense>
+          )}
           {stored ? (
             <>
               <button className="link" onClick={() => open('Сохранённые листы')}>
@@ -403,17 +447,19 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
           ) : tab === 1 ? (
             <Templates data={data} update={update} />
           ) : (
-            <Design
-              l={l}
-              data={data}
-              detached={!!frozen}
-              change={layoutChange}
-              manage={manage}
-              select={(current) => {
-                freeze(undefined)
-                update({ ...data, current })
-              }}
-            />
+            !photo && (
+              <Design
+                l={l}
+                data={data}
+                detached={!!frozen}
+                change={layoutChange}
+                manage={manage}
+                select={(current) => {
+                  freeze(undefined)
+                  update({ ...data, current })
+                }}
+              />
+            )
           )}
           {tab !== 0 && (
             <button className="link transfer" onClick={() => open('Перенос шаблонов')}>
@@ -425,7 +471,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
         <footer>
           {tab === 0 ? (
             <div className="row">
-              {!stored && (
+              {!stored && !photo && (
                 <button className="save outline" disabled={!p} onClick={save}>
                   <Save />
                   Сохранить на этом устройстве
@@ -434,11 +480,11 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
               <button
                 title="Чистый лист"
                 aria-label="Чистый лист"
-                className={stored ? 'outline full' : 'outline'}
+                className={stored || photo ? 'outline full' : 'outline'}
                 onClick={() => replace()}
               >
                 <FilePlus2 />
-                {stored && <span>Чистый лист</span>}
+                {(stored || photo) && <span>Чистый лист</span>}
               </button>
             </div>
           ) : (
@@ -456,7 +502,14 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
           </div>
         </footer>
       </aside>
-      <Preview sheet={live} l={l} p={p} error={error} resize={tab === 2 ? resize : undefined} />
+      <Preview
+        custom={custom}
+        sheet={live}
+        l={l}
+        p={p}
+        error={error}
+        resize={tab === 2 ? resize : undefined}
+      />
       {message && (
         <div className="toast" role="status">
           {message}

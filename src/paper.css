@@ -199,6 +199,7 @@
   }
   #root .app > *:not(.preview),
   .tools,
+  .photo-notice,
   .grip,
   dialog,
   .toast {
@@ -219,5 +220,11 @@
 @media screen {
   .surface {
     overflow: hidden;
+  }
+}
+
+@media screen and (min-width: 801px) {
+  .mobile-photo-note {
+    display: none;
   }
 }

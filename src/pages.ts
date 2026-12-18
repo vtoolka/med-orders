@@ -1,14 +1,5 @@
-import {
-  calendar,
-  first,
-  frequency,
-  isLeft,
-  planned,
-  russian,
-  type Layout,
-  type Sheet,
-  type Row,
-} from './model'
+import { calendar, first, isLeft, russian, type Layout, type Sheet, type Row } from './model'
+import { isOnce, lineText, schedule, markLines } from './schedule'
 
 export const pt = 25.4 / 72
 const context = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
@@ -71,7 +62,7 @@ export function rowsForDays(sheet: Sheet, count: number, firstColumn?: number) {
   }
   return windows
 }
-export type Band = { row?: Row; cells: string[][]; height: number; offset: number }
+export type Band = { row?: Row; cells: string[][]; height: number; marks: string[][][] }
 export function plan(sheet: Sheet, l: Layout) {
   const width = 297 - 2 * l.margin
   const cols = l.columns.filter((c) => c.show)
@@ -96,7 +87,10 @@ export function plan(sheet: Sheet, l: Layout) {
   const headH = (l.position === 'По центру' ? logo + titleH : Math.max(titleH, logo)) + 5
   function fields(left: boolean) {
     return l.fields
-      .filter((f) => f.show && isLeft(f.key) === left)
+      .filter(
+        (f) =>
+          (f.show || ((f.key === 'patient' || f.key === 'card') && sheet[f.key])) && isLeft(f.key) === left,
+      )
       .map((f) => {
         const value =
           f.key === 'date'
@@ -125,15 +119,17 @@ export function plan(sheet: Sheet, l: Layout) {
   const pages: { bands: Band[]; dates: ReturnType<typeof calendar>[]; days: number[]; years: string }[] = []
   // Wrap each prescription once, even when its course spans many pages.
   const prepared = sheet.rows.map((row) => {
-    const inline = l.columns
-      .filter((c) => !c.show)
-      .map((c) => ({ route: row.route, times: frequency(row.times), days: row.days + ' дн.' })[c.key])
-      .filter(Boolean)
-    const text = [row.name, ...inline].join(' · ')
-    const cells = [text, ...cols.map((c) => String(row[c.key]))].map((s, i) =>
-      wrap(s, sizes[i] - 5, l.font, l.size),
+    const text = lineText(
+      sheet,
+      row,
+      l.signatureLine !== false,
+      cols.map((c) => c.key),
     )
-    return { row, cells }
+    const cells = [
+      text,
+      ...cols.map((c) => (c.key === 'days' && isOnce(row) ? '' : String(row[c.key] ?? ''))),
+    ].map((s, i) => wrap(s, sizes[i] - 5, l.font, l.size))
+    return { row, cells, graph: schedule(sheet, row) }
   })
   for (const window of days) {
     const dates = window.map(calendar)
@@ -145,29 +141,32 @@ export function plan(sheet: Sheet, l: Layout) {
       bands = []
       remaining = room
     }
-    for (const { row, cells } of prepared) {
-      const active = window.some((d) => planned(sheet, row, d))
-      const marksH = active ? Math.ceil(row.times / perLine) * 4.5 : 0
-      const total = Math.max(...cells.map((c) => c.length))
-      const step = Math.floor((room - 3) / line)
-      for (let offset = 0; offset < total; offset += step) {
+    for (const { row, cells, graph } of prepared) {
+      const lines = markLines(graph, window, perLine)
+      const textCount = Math.max(...cells.map((c) => c.length))
+      const markCount = Math.max(...lines.map((c) => c.length))
+      const textStep = Math.floor((room - 3) / line)
+      const markStep = Math.floor((room - 2) / 5)
+      for (let t = 0, m = 0; t < textCount || m < markCount; t += textStep, m += markStep) {
+        const fragment = cells.map((c) => c.slice(t, t + textStep))
+        if (!fragment[0].length) fragment[0] = [cells[0][0]]
+        const marks = lines.map((c) => c.slice(m, m + markStep))
         const height = Math.max(
           l.height,
-          Math.min(step, total - offset) * line + 3,
-          offset ? 0 : marksH + 2,
+          Math.max(...fragment.map((c) => c.length)) * line + 3,
+          Math.max(...marks.map((c) => c.length)) * 5 + 2,
         )
-        if (height > room)
-          throw Error('Недостаточно места для отметок. Уменьшите шапку или ширину колонок.')
         if (height > remaining) finish()
-        bands.push({ row, offset, cells: cells.map((c) => c.slice(offset, offset + step)), height })
+        bands.push({ row, cells: fragment, height, marks })
         remaining -= height
       }
     }
-    if (!sheet.rows.length)
-      while (remaining >= l.height) {
-        bands.push({ cells: sizes.map(() => []), height: l.height, offset: 0 })
-        remaining -= l.height
-      }
+    const blanks = sheet.rows.length ? (l.blankRows ?? 3) : Math.floor(room / l.height)
+    for (let i = 0; i < blanks; i++) {
+      if (remaining < l.height) finish()
+      bands.push({ cells: sizes.map(() => []), height: l.height, marks: window.map(() => []) })
+      remaining -= l.height
+    }
     finish()
   }
   return {

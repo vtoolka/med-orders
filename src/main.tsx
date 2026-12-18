@@ -43,6 +43,8 @@ import {
 } from './model'
 import { download, load, writeArchive, writeSettings, importSettings } from './storage'
 import { Arrows, DateInput, Library, NameDialog, Modal, OrderForm, summary } from './Controls'
+import { ShiftEditor, CancelEditor } from './ScheduleControls'
+import { cancel, cancellation, replacement, isTimed, stamp } from './schedule'
 import { Templates } from './Templates'
 import { Design } from './Design'
 import { plan } from './pages'
@@ -72,12 +74,14 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
   const [mobile, show] = useState(false)
   const [modal, open] = useState('')
   const [target, edit] = useState<Row>()
+  const [pending, setPending] = useState<{ row: Row; instant: number }>()
   const [draft, setDraft] = useState<Row>()
   const [message, say] = useState('')
   const [failure, fail] = useState('')
   const timer = useRef<number>(undefined)
   const panel = useRef<HTMLDivElement>(null)
   const l = frozen ?? data.layouts.find((a) => a.id === data.current)!
+  const signatureLine = photo?.signatureLine ?? l.signatureLine ?? true
   const dirty = useRef(false)
   function notify(s: string) {
     say(s)
@@ -96,6 +100,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
   }
   function close() {
     open('')
+    setPending(undefined)
     edit(undefined)
     setDraft(undefined)
   }
@@ -128,11 +133,20 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
     go(i)
     panel.current?.scrollTo(0, 0)
   }
-  function replace(a?: Archive, copy = false) {
+  async function replace(a?: Archive, copy = false) {
+    if (a?.photo && !experiment) return
     if (dirty.current && !confirm('Заменить несохранённый лист?')) return
-    if (a) selectPhoto(undefined)
+    if (a?.photo) {
+      try {
+        const { render } = await import('./photo/overlay')
+        selectPhoto({ ...structuredClone(a.photo), render })
+      } catch {
+        alert('Не удалось загрузить фотобланк. Попробуйте открыть лист ещё раз.')
+        return
+      }
+    } else if (a || stored) selectPhoto(undefined)
     setSheet(a ? structuredClone(a.sheet) : blank())
-    freeze(a ? structuredClone(a.layout) : undefined)
+    freeze(a ? { blankRows: 0, ...structuredClone(a.layout) } : undefined)
     read(copy ? undefined : a?.id)
     dirty.current = copy
     changeTab(0)
@@ -149,7 +163,11 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
     }
   }
   function save() {
-    const next = snapshot(sheet, l)
+    const next = snapshot(
+      sheet,
+      { ...l, signatureLine },
+      photo ? { form: photo.form, name: photo.name } : undefined,
+    )
     void persist((list) => [next, ...list]).then((ok) => {
       if (ok) {
         dirty.current = false
@@ -164,17 +182,21 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
     if (rows.length > sheet.rows.length) patch({ rows })
   }
   function withRow(row: Row) {
+    if (pending)
+      return sheet.rows.flatMap((a) =>
+        a.id === pending.row.id ? [cancel(sheet, a, pending.instant), row] : [a],
+      )
     return target ? sheet.rows.map((a) => (a.id === row.id ? row : a)) : [...sheet.rows, row]
   }
   const live = draft ? { ...sheet, rows: withRow(draft) } : sheet
   const { p, error, custom } = useMemo(() => {
     try {
-      if (photo) return { p: null, error: '', custom: photo.render(live, photo.form) }
+      if (photo) return { p: null, error: '', custom: photo.render(live, photo.form, signatureLine) }
       return { p: plan(live, l), error: '' }
     } catch (e) {
       return { p: null, error: String((e as Error).message) }
     }
-  }, [live, l, photo])
+  }, [live, l, photo, signatureLine])
   function resize(i: number, n: number) {
     if (!p) return
     if (!i) layoutChange({ width: Math.max(55, Math.min(155, n)) })
@@ -189,7 +211,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
     if (!p) return
     try {
       const { docx } = await import('./word')
-      download(await docx(sheet, l, p), 'Назначения ' + russian(sheet.date) + '.docx')
+      download(await docx(l, p), 'Назначения ' + russian(sheet.date) + '.docx')
     } catch {
       alert('Не удалось создать Word. Проверьте настройки бланка.')
     }
@@ -229,7 +251,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
     )
   }
   const visible: string[] = photo
-    ? Object.keys(photo.form.fields)
+    ? [...Object.keys(photo.form.fields), 'patient', 'card']
     : l.fields.filter((f) => f.show).map((f) => f.key)
   return (
     <div className={'app ' + (mobile ? 'view' : '')}>
@@ -326,21 +348,27 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
               </button>
               <h2>{sheet.patient || 'Без имени'}</h2>
               <p>
-                {russian(sheet.date)} · {l.name}
+                {russian(sheet.date)} · {photo ? photo.name || 'Фотобланк' : l.name}
               </p>
               <p className="notice">
-                Сохранённая версия. Чтобы изменить назначения или оформление, создайте копию.
+                Сохранённая версия. Чтобы изменить назначения или оформление, создайте копию. Записи,
+                сделанные ручкой на бумаге, не восстанавливаются.
               </p>
-              <button className="primary full" disabled={!p} onClick={() => window.print()}>
+              <button className="primary full" disabled={!p && !custom} onClick={() => window.print()}>
                 <Printer />
-                Распечатать заново
+                {photo ? 'Перепечатать без изменений' : 'Распечатать заново'}
               </button>
               <button
                 className="outline full"
-                onClick={() => replace({ sheet, layout: l, id: stored }, true)}
+                onClick={() =>
+                  replace(
+                    archive.find((a) => a.id === stored),
+                    true,
+                  )
+                }
               >
                 <Copy />
-                Создать копию
+                {photo ? 'Создать копию и исправить' : 'Создать копию'}
               </button>
             </>
           ) : tab === 0 ? (
@@ -409,11 +437,41 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
                   <div key={o.id} className="order">
                     <b>{o.name}</b>
                     <small>
+                      {o.edits ? 'Исходно: ' : ''}
                       {summary(o)}
+                      {o.startTime ? ' · не раньше ' + o.startTime : ''}
                       {o.start ? ' · с ' + russian(o.start) : ''}
                     </small>
+                    {o.edits && <small>Время изменено, см. график</small>}
+                    {o.cancelled !== undefined ? (
+                      <strong className="cancelled">{cancellation(o, false)}</strong>
+                    ) : (
+                      <div className="between">
+                        {isTimed(o) && (
+                          <button
+                            className="link"
+                            onClick={() => {
+                              edit(o)
+                              open('График приёмов')
+                            }}
+                          >
+                            График приёмов
+                          </button>
+                        )}
+                        <button
+                          className="link"
+                          onClick={() => {
+                            edit(o)
+                            open('Отмена назначения')
+                          }}
+                        >
+                          Отменить
+                        </button>
+                      </div>
+                    )}
                     <div className="row">
                       <button
+                        disabled={o.cancelled !== undefined}
                         title="Изменить в листе"
                         onClick={() => {
                           edit(o)
@@ -434,6 +492,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
                       </button>
                       <Arrows i={i} items={sheet.rows} change={(rows) => patch({ rows })} />
                       <button
+                        disabled={o.cancelled !== undefined}
                         title="Убрать из листа"
                         onClick={() => patch({ rows: sheet.rows.filter((a) => a !== o) })}
                       >
@@ -446,20 +505,27 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
             </>
           ) : tab === 1 ? (
             <Templates data={data} update={update} />
-          ) : (
-            !photo && (
-              <Design
-                l={l}
-                data={data}
-                detached={!!frozen}
-                change={layoutChange}
-                manage={manage}
-                select={(current) => {
-                  freeze(undefined)
-                  update({ ...data, current })
-                }}
+          ) : photo ? (
+            <label style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <input
+                type="checkbox"
+                checked={signatureLine}
+                onChange={(e) => selectPhoto({ ...photo, signatureLine: e.target.checked })}
               />
-            )
+              Подпись при отмене
+            </label>
+          ) : (
+            <Design
+              l={l}
+              data={data}
+              detached={!!frozen}
+              change={layoutChange}
+              manage={manage}
+              select={(current) => {
+                freeze(undefined)
+                update({ ...data, current })
+              }}
+            />
           )}
           {tab !== 0 && (
             <button className="link transfer" onClick={() => open('Перенос шаблонов')}>
@@ -471,8 +537,8 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
         <footer>
           {tab === 0 ? (
             <div className="row">
-              {!stored && !photo && (
-                <button className="save outline" disabled={!p} onClick={save}>
+              {!stored && (
+                <button className="save outline" disabled={!p && !custom} onClick={save}>
                   <Save />
                   Сохранить на этом устройстве
                 </button>
@@ -480,11 +546,11 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
               <button
                 title="Чистый лист"
                 aria-label="Чистый лист"
-                className={stored || photo ? 'outline full' : 'outline'}
+                className={stored ? 'outline full' : 'outline'}
                 onClick={() => replace()}
               >
                 <FilePlus2 />
-                {(stored || photo) && <span>Чистый лист</span>}
+                {stored && <span>Чистый лист</span>}
               </button>
             </div>
           ) : (
@@ -502,14 +568,7 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
           </div>
         </footer>
       </aside>
-      <Preview
-        custom={custom}
-        sheet={live}
-        l={l}
-        p={p}
-        error={error}
-        resize={tab === 2 ? resize : undefined}
-      />
+      <Preview custom={custom} l={l} p={p} error={error} resize={tab === 2 ? resize : undefined} />
       {message && (
         <div className="toast" role="status">
           {message}
@@ -578,13 +637,19 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
                   <div>
                     <b>{a.sheet.patient || 'Без имени'}</b>
                     <small>
-                      {russian(a.sheet.date)} · {a.sheet.card} · {a.layout.name}
+                      {russian(a.sheet.date)} · {a.sheet.card} ·{' '}
+                      {a.photo ? 'Фото: ' + (a.photo.name || 'Без названия') : a.layout.name}
+                      {a.photo && !experiment && <span> · Включите фотоимпорт в «Оформлении»</span>}
                     </small>
                   </div>
-                  <button className="link" onClick={() => replace(a)}>
+                  <button className="link" disabled={!!a.photo && !experiment} onClick={() => replace(a)}>
                     Открыть
                   </button>
-                  <button title="Создать копию" onClick={() => replace(a, true)}>
+                  <button
+                    title="Создать копию"
+                    disabled={!!a.photo && !experiment}
+                    onClick={() => replace(a, true)}
+                  >
                     <Copy />
                   </button>
                   <button
@@ -618,8 +683,18 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
                   только к листу. Значок закладки сохраняет строку в библиотеку.
                 </li>
                 <li>
-                  Проверьте даты. Первый день входит в курс. Пустые квадраты предназначены для отметок
-                  выполнения.
+                  Первый день входит в курс. Для регулярных назначений выберите часы или интервал и
+                  проверьте последний приём. «График приёмов» позволяет перенести один приём или сдвинуть
+                  следующие. За пределами курса приёмы не печатаются.
+                </li>
+                <li>
+                  Для разового назначения укажите время или событие. По требованию оставьте условия и
+                  ограничения, если они есть. Часы в сетке показывают план. Фактическое время и отметки
+                  вписывают вручную.
+                </li>
+                <li>
+                  «Отменить» оставляет строку с датой и временем отмены. Если нужна замена, сохраните её
+                  отдельной строкой. Подпись при отмене и число пустых строк настраиваются в «Оформлении».
                 </li>
                 <li>
                   Выберите «Печать / PDF» (А4, альбомная ориентация, масштаб 100%, без колонтитулов) или
@@ -627,7 +702,9 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
                 </li>
                 <li>
                   Сохраняйте лист отдельно для повторной печати. Откройте его через «Сохранённые» или
-                  создайте копию. Кнопка с листом и плюсом очищает форму.
+                  создайте копию. В архив фотолиста входит изображение бланка. Его можно открыть при
+                  включённом фотоимпорте, даже если пустой бланк удалён. Для фотолистов доступны печать и
+                  PDF. Кнопка с листом и плюсом очищает форму.
                 </li>
               </ol>
               <p>
@@ -695,16 +772,49 @@ function App({ initial }: { initial: Awaited<ReturnType<typeof load>> }) {
                 />
               </label>
             </>
-          ) : (
-            <OrderForm
-              start={sheet.start || sheet.date}
-              item={target}
-              draft={(o, start) => setDraft({ ...o, id: target?.id ?? 'new', start })}
-              save={(o, start) => {
-                patch({ rows: withRow({ ...o, id: target?.id ?? uid(), start }) })
+          ) : modal === 'График приёмов' && target ? (
+            <ShiftEditor
+              sheet={sheet}
+              row={target}
+              save={(next) => {
+                patch({ rows: withRow(next) })
                 close()
               }}
             />
+          ) : modal === 'Отмена назначения' && target ? (
+            <CancelEditor
+              sheet={sheet}
+              row={target}
+              apply={(instant, swap) => {
+                if (swap) {
+                  setPending({ row: target, instant })
+                  edit(replacement(target, instant))
+                  open('Замена назначения')
+                } else {
+                  patch({ rows: withRow(cancel(sheet, target, instant)) })
+                  close()
+                }
+              }}
+            />
+          ) : (
+            <>
+              {pending && (
+                <p className="notice">
+                  При сохранении «{pending.row.name}» будет отменено с {stamp(pending.instant)}. Проверьте
+                  параметры и период новой строки.
+                </p>
+              )}
+              <OrderForm
+                notBefore={pending?.instant}
+                start={sheet.start || sheet.date}
+                item={target}
+                draft={(o, specific) => setDraft({ ...o, ...specific, id: target?.id ?? 'new' })}
+                save={(o, specific) => {
+                  patch({ rows: withRow({ ...o, ...specific, id: target?.id ?? uid() }) })
+                  close()
+                }}
+              />
+            </>
           )}
         </Modal>
       )}

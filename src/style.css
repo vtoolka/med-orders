@@ -711,3 +711,44 @@ a {
 footer .row button.full {
   width: 100%;
 }
+.timeline {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  background: #f2f7ff;
+  border-radius: 10px;
+}
+.visits {
+  max-height: min(26vh, 220px);
+  overflow: auto;
+}
+.visits > div {
+  padding: 5px 0;
+  border-top: 1px solid var(--edge);
+}
+.clock-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+  gap: 10px;
+}
+.shift-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shift-mode button {
+  border: 1px solid var(--edge);
+  font-size: 13px;
+}
+.shift-mode [aria-pressed='true'] {
+  background: var(--blue);
+  color: white;
+}
+.cancelled {
+  display: block;
+  color: #982f18;
+  font-size: 13px;
+  margin-top: 6px;
+}

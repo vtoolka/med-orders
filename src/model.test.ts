@@ -10,12 +10,12 @@ import {
   fresh,
   localDate,
   move,
-  planned,
   register,
   signature,
   snapshot,
   uid,
 } from './model'
+import { schedule } from './schedule'
 import { plan } from './pages'
 
 const order = { name: 'Условная запись', route: 'Способ А', times: 2, days: 4 }
@@ -81,8 +81,8 @@ describe('Даты', () => {
     expect(first(sheet, row)).toBe(start)
     expect(calendar(start + 1).label).toBe('29.02')
     expect(calendar(start + 2).label).toBe('01.03')
-    expect(planned(sheet, { ...row, days: 1 }, start)).toBe(true)
-    expect(planned(sheet, { ...row, days: 1 }, start + 1)).toBe(false)
+    expect(schedule(sheet, { ...row, days: 1 }).cells.has(start)).toBe(true)
+    expect(schedule(sheet, { ...row, days: 1 }).cells.has(start + 1)).toBe(false)
     const other = { ...sheet, start: '2023-12-31' }
     expect(calendar(first(other, row) + 1).label).toBe('01.01')
     expect(first(other, { ...row, start: sheet.date })).toBe(start)
@@ -92,7 +92,7 @@ describe('Даты', () => {
     const p = plan(sheet, basic())
     expect(p.pages.length).toBeGreaterThan(30)
     expect(p.pages.every((page) => page.dates.length === p.count)).toBe(true)
-    const days = p.pages.flatMap((page) => page.days.filter((d) => planned(sheet, sheet.rows[0], d)))
+    const days = p.pages.flatMap((page) => page.days.filter((_, i) => page.bands[0].marks[i].length))
     expect(days).toEqual(Array.from({ length: 400 }, (_, i) => first(sheet) + i))
   })
   it('сохраняет ширину дня и переносит строки по высоте', () => {
@@ -107,6 +107,23 @@ describe('Даты', () => {
     const p = plan({ ...blank(), rows }, l)
     expect(p.dayWidth).toBeGreaterThanOrEqual(15)
     expect(p.pages.length).toBeGreaterThan(1)
-    expect(p.pages.flatMap((a) => a.bands.map((b) => b.row))).toEqual(rows)
+    expect(p.pages.flatMap((a) => a.bands.map((b) => b.row).filter(Boolean))).toEqual(rows)
   })
+})
+it('при переносе по высоте не теряет часы плотного расписания и строки для руки', () => {
+  const l = basic()
+  l.margin = 18
+  l.size = 13
+  l.blankRows = 4
+  const timed = { ...row, days: 2, times: 24, regimen: { kind: 'interval' as const, clock: '00:00' } }
+  const sheet = { ...blank(), rows: [timed] }
+  const p = plan(sheet, l)
+  expect(p.pages.length).toBeGreaterThan(1)
+  const bands = p.pages.flatMap((page) => page.bands)
+  expect(bands.filter((b) => !b.row)).toHaveLength(4)
+  for (const i of [0, 1]) {
+    expect(bands.flatMap((b) => b.marks[i].flat())).toEqual(
+      schedule(sheet, timed).cells.get(first(sheet) + i),
+    )
+  }
 })

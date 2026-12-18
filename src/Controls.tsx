@@ -1,6 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, ArrowDown, X, Search, Plus, Check } from 'lucide-react'
-import { russian, frequency, clean, move, orderSchema, type Settings, type Order, type Row } from './model'
+import {
+  russian,
+  blank,
+  clean,
+  move,
+  orderSchema,
+  template,
+  type Settings,
+  type Order,
+  type Row,
+} from './model'
+import { summary, schedule, DAY, duration, isoDay, day } from './schedule'
+import { Clock, Timeline, validClock, DateInput } from './ScheduleControls'
+export { summary, DateInput }
 
 export function Modal({
   title,
@@ -41,54 +54,20 @@ export function Arrows<T>({ items, i, change }: { items: T[]; i: number; change:
     </>
   )
 }
-export function DateInput({
-  label,
-  value,
-  change,
-  reset,
-}: {
-  label: string
-  value: string
-  change: (v: string) => void
-  reset?: () => void
-}) {
-  return (
-    <label>
-      {label}
-      <span className="calendar" data-date={russian(value)}>
-        <input
-          type="date"
-          min="1900-01-01"
-          max="9900-12-31"
-          value={value}
-          onChange={(e) => {
-            if (e.target.value && e.target.validity.valid) change(e.target.value)
-          }}
-        />
-      </span>
-      {reset && (
-        <button type="button" className="link" onClick={reset}>
-          Как в листе
-        </button>
-      )}
-    </label>
-  )
-}
-export function summary(o: Order) {
-  return [o.route, frequency(o.times), o.days + ' дн.'].filter(Boolean).join(' · ')
-}
 export function OrderForm({
   item,
   save,
   draft,
   start,
+  notBefore,
   usage,
   copy,
 }: {
   item?: Partial<Row>
-  save: (o: Order, date?: string) => void
-  draft?: (o: Order, date?: string) => void
+  save: (o: Order, specific: Partial<Row>) => void
+  draft?: (o: Order, specific: Partial<Row>) => void
   start?: string
+  notBefore?: number
   usage?: string[]
   copy?: () => void
 }) {
@@ -97,32 +76,110 @@ export function OrderForm({
   const [times, setTimes] = useState(String(item?.times ?? ''))
   const [days, setDays] = useState(String(item?.days ?? ''))
   const [date, setDate] = useState(item?.start)
+  const r = item?.regimen
+  const [mode, modeChange] = useState(
+    r?.kind === 'prn' ? 'prn' : r?.kind === 'event' || r?.kind === 'once' ? 'once' : 'regular',
+  )
+  const [kind, typeChange] = useState<string>(
+    r?.kind === 'fixed' || r?.kind === 'interval' ? r.kind : 'plain',
+  )
+  const [clocks, updateClocks] = useState(r?.kind === 'fixed' ? r.clocks : [])
+  const [clock, changeClock] = useState(r?.kind === 'once' || r?.kind === 'interval' ? r.clock : '')
+  const [from, changeFrom] = useState(item?.startTime ?? '')
+  const [eventMode, byEvent] = useState(r?.kind === 'event')
+  const [event, eventChange] = useState(r?.kind === 'event' ? r.event : '')
+  const [condition, setCondition] = useState(r?.kind === 'prn' ? r.condition : '')
+  const [minimum, setMinimum] = useState(r?.kind === 'prn' ? r.minimum : '')
+  const [maximum, setMaximum] = useState(r?.kind === 'prn' ? String(r.maximum ?? '') : '')
+  const regular = mode === 'regular',
+    once = mode === 'once'
+  const fixed = regular && kind === 'fixed',
+    interval = regular && kind === 'interval'
+  const count = Number(times)
+  const dateValue = date || start
   const [error, setError] = useState(false)
   const draftRef = useRef(draft)
-  useEffect(() => {
+  const candidate = useMemo(() => {
+    const regimen =
+      mode === 'prn'
+        ? { kind: 'prn', condition, minimum, maximum: maximum ? Number(maximum) : undefined }
+        : mode === 'once'
+          ? eventMode
+            ? { kind: 'event', event }
+            : { kind: 'once', clock }
+          : kind === 'fixed'
+            ? { kind, clocks: clocks.slice(0, count) }
+            : kind === 'interval'
+              ? { kind, clock }
+              : undefined
     const result = orderSchema.safeParse({
-      name,
-      route,
-      times: Number(times) || 1,
-      days: Number(days) || 1,
+      name: clean(name),
+      route: clean(route),
+      times: mode === 'regular' ? count : undefined,
+      days: mode === 'once' ? 1 : Number(days),
+      regimen,
     })
-    if (result.success) draftRef.current?.(result.data, date)
-  }, [name, route, times, days, date])
+    if (!result.success || (fixed && from && !validClock(from))) return
+    const o = template(result.data)
+    const reset =
+      !!item?.edits &&
+      (JSON.stringify(item.regimen) !== JSON.stringify(o.regimen) ||
+        item.times !== o.times ||
+        item.days !== o.days ||
+        date !== item.start ||
+        (item.startTime ?? '') !== from)
+    const specific = {
+      start: date,
+      startTime: fixed && from ? from : undefined,
+      edits: reset ? undefined : item?.edits,
+    }
+    const row = { ...o, ...specific, id: 'preview' }
+    const plan = start ? schedule({ ...blank(), date: start }, row) : undefined
+    return { o, specific, plan, reset }
+  }, [
+    name,
+    route,
+    mode,
+    kind,
+    condition,
+    minimum,
+    maximum,
+    eventMode,
+    event,
+    clock,
+    clocks,
+    count,
+    days,
+    from,
+    fixed,
+    item,
+    date,
+    start,
+  ])
+  useEffect(() => {
+    if (candidate) draftRef.current?.(candidate.o, candidate.specific)
+  }, [candidate])
+  const inexact = interval && count > 0 && DAY % count !== 0
+  const timed = interval || fixed || (once && !eventMode)
+  const early =
+    notBefore !== undefined &&
+    candidate?.plan &&
+    (timed ? candidate.plan.events[0]?.at < notBefore : day(candidate.plan.start) < day(notBefore))
+  const empty = timed && candidate?.plan && !candidate.plan.cells.size
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        const result = orderSchema.safeParse({
-          name: clean(name),
-          route: clean(route),
-          times: Number(times),
-          days: Number(days),
-        })
-        if (!result.success) {
+        if (!candidate || empty || early) {
           setError(true)
           return
         }
-        save(result.data, date)
+        if (
+          candidate.reset &&
+          !confirm('Схема изменилась. Сбросить индивидуальные переносы и применить новый график?')
+        )
+          return
+        save(candidate.o, candidate.specific)
       }}
     >
       {usage?.length ? (
@@ -150,46 +207,159 @@ export function OrderForm({
           onChange={(e) => setRoute(e.target.value)}
         />
       </label>
-      <div className="pair">
-        <label>
-          Кратность в день
-          <input
-            required
-            type="number"
-            min={1}
-            max={24}
-            value={times}
-            onChange={(e) => setTimes(e.target.value)}
-          />
-        </label>
-        <label>
-          Курс в днях
-          <input
-            required
-            type="number"
-            min={1}
-            max={3660}
-            value={days}
-            onChange={(e) => setDays(e.target.value)}
-          />
-        </label>
-      </div>
-      {start && (
-        <DateInput
-          label="Начало назначения"
-          value={date || start}
-          change={setDate}
-          reset={date ? () => setDate(undefined) : undefined}
-        />
+      <label>
+        Режим назначения
+        <select aria-label="Режим назначения" value={mode} onChange={(e) => modeChange(e.target.value)}>
+          <option value="regular">По расписанию</option>
+          <option value="prn">По требованию</option>
+          <option value="once">Однократно</option>
+        </select>
+      </label>
+      {mode === 'prn' && (
+        <>
+          <label>
+            При каком условии
+            <input maxLength={180} value={condition} onChange={(e) => setCondition(e.target.value)} />
+          </label>
+          <div className="pair">
+            <label>
+              Минимальный интервал
+              <input maxLength={180} value={minimum} onChange={(e) => setMinimum(e.target.value)} />
+            </label>
+            <label>
+              Максимум раз в сутки
+              <input
+                type="number"
+                min={1}
+                max={999}
+                value={maximum}
+                onChange={(e) => setMaximum(e.target.value)}
+              />
+            </label>
+          </div>
+        </>
       )}
-      {error && <p role="alert">Проверьте название и числа</p>}
+      {!once && (
+        <div className="pair">
+          {regular && (
+            <label>
+              Кратность в день
+              <input
+                required
+                type="number"
+                min={1}
+                max={24}
+                value={times}
+                onChange={(e) => setTimes(e.target.value)}
+              />
+            </label>
+          )}
+          <label>
+            Курс в днях
+            <input
+              required
+              type="number"
+              min={1}
+              max={3660}
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+            />
+          </label>
+        </div>
+      )}
+      {regular && (
+        <label>
+          Расписание
+          <select aria-label="Расписание" value={kind} onChange={(e) => typeChange(e.target.value)}>
+            <option value="plain">Без часов</option>
+            <option value="fixed">В заданные часы</option>
+            <option value="interval">Через равные интервалы</option>
+          </select>
+        </label>
+      )}
+      {fixed && (
+        <div className="clock-grid">
+          {Array.from({ length: Math.min(24, Math.max(0, count)) }, (_, i) => (
+            <Clock
+              key={i}
+              label={'Приём ' + (i + 1)}
+              value={clocks[i] ?? ''}
+              change={(v) => {
+                const next = [...clocks]
+                next[i] = v
+                updateClocks(next)
+              }}
+            />
+          ))}
+        </div>
+      )}
+      {interval && (
+        <p className="notice">
+          {inexact
+            ? 'Нет точного интервала в минутах. Выберите «В заданные часы».'
+            : count > 0
+              ? 'Интервал: ' + duration(DAY / count) + '. Первый день может быть неполным.'
+              : 'Укажите кратность для расчёта интервала.'}
+        </p>
+      )}
+      {once && (
+        <label>
+          Когда
+          <select
+            aria-label="Когда"
+            value={eventMode ? 'event' : 'clock'}
+            onChange={(e) => byEvent(e.target.value === 'event')}
+          >
+            <option value="clock">В указанное время</option>
+            <option value="event">По событию</option>
+          </select>
+        </label>
+      )}
+      {once && eventMode && (
+        <label>
+          Событие
+          <input required maxLength={180} value={event} onChange={(e) => eventChange(e.target.value)} />
+        </label>
+      )}
+      <div className="pair">
+        {dateValue && (
+          <DateInput
+            label={
+              interval ? 'Дата первого приёма' : once && eventMode ? 'Дата в сетке' : 'Начало назначения'
+            }
+            value={dateValue}
+            change={setDate}
+            reset={date ? () => setDate(undefined) : undefined}
+          />
+        )}
+        {(interval || (once && !eventMode)) && (
+          <Clock label={interval ? 'Первый приём' : 'Время приёма'} value={clock} change={changeClock} />
+        )}
+        {fixed && start && (
+          <Clock optional label="Не раньше в первый день" value={from} change={changeFrom} />
+        )}
+      </div>
+      {candidate?.plan &&
+        (timed ? (
+          <Timeline plan={candidate.plan} />
+        ) : (
+          <small>Последняя дата: {russian(isoDay(day(candidate.plan.end) - 1))}</small>
+        ))}
+      {candidate?.reset && <small>При смене схемы понадобится подтвердить сброс переносов.</small>}
+      {early && <p role="alert">Замена начинается до отмены. Исправьте дату или время старта.</p>}
+      {empty && <p role="alert">Нет приёмов в этом периоде. Проверьте старт и курс.</p>}
+      {error && !candidate && (
+        <p role="alert">Проверьте название, числа и время. Часы не должны повторяться.</p>
+      )}
       <div className="actions">
         {copy && (
           <button type="button" className="outline" onClick={copy}>
             Создать копию
           </button>
         )}
-        <button className="primary">Сохранить</button>
+        <button className="primary" disabled={!!empty || !!early || inexact}>
+          Сохранить
+        </button>
       </div>
     </form>
   )

@@ -220,6 +220,18 @@ export function Design({
       </details>
       <details>
         <summary>Таблица и ширина колонок</summary>
+        <label>
+          Пустые строки после назначений
+          <NumberBox min={0} max={30} value={l.blankRows ?? 3} on={(blankRows) => change({ blankRows })} />
+        </label>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={l.signatureLine !== false}
+            onChange={(e) => change({ signatureLine: e.target.checked })}
+          />
+          Подпись при отмене
+        </label>
         {text('left', 'Заголовок левой колонки')}
         {num('width', 'Ширина назначений, мм', 55, 155)}
         <p className="hint">

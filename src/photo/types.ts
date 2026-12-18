@@ -8,5 +8,6 @@ export type Saved = Form & { name: string; id: string }
 export type Active = {
   form: Form
   name?: string
-  render: (sheet: Sheet, form: Form) => { pages: ReactNode[]; notice: string }
+  signatureLine?: boolean
+  render: (sheet: Sheet, form: Form, signature?: boolean) => { pages: ReactNode[]; notice: string }
 }

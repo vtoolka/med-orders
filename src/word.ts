@@ -17,7 +17,7 @@ import {
   WidthType,
   convertMillimetersToTwip as twip,
 } from 'docx'
-import { planned, type Layout, type Sheet } from './model'
+import { type Layout } from './model'
 import { ink, type Plan } from './pages'
 
 const hex = (s: string) => s.slice(1)
@@ -33,7 +33,7 @@ const row = (children: TableCell[], height: number, tableHeader = false) =>
     cantSplit: true,
     height: { value: twip(height), rule: HeightRule.ATLEAST },
   })
-export async function docx(sheet: Sheet, l: Layout, p: Plan) {
+export async function docx(l: Layout, p: Plan) {
   const edge = {
     style: BorderStyle.SINGLE,
     size: Math.max(2, Math.round(l.weight * 2.27)),
@@ -169,17 +169,29 @@ export async function docx(sheet: Sheet, l: Layout, p: Plan) {
     )
     const body = page.bands.map((b) => {
       const text = b.cells.map((lines, i) => cell(sizes[i], [paragraph(lines, i !== 0)]))
-      const days = page.days.map((day) => {
-        const active = b.row && !b.offset && planned(sheet, b.row, day)
-        const marks: string[] = []
-        if (active)
-          for (let n = b.row!.times; n > 0; n -= p.perLine)
-            marks.push(Array(Math.min(p.perLine, n)).fill('□').join(' '))
-        return cell(
-          p.dayWidth,
-          [paragraph(marks, true, false, '#172940', 11, 4.5, 'Arial')],
-          active ? l.accent : undefined,
-        )
+      const days = b.marks.map((lines) => {
+        const marks = new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0, line: twip(5), lineRule: LineRuleType.EXACT },
+          children: lines.flatMap((line, i) => {
+            const label = line[0]
+            const prefix =
+              label && label !== '____'
+                ? [new TextRun({ text: label + ' ', font: 'Arial', size: 16, break: i ? 1 : 0 })]
+                : []
+            const text = label === '____' ? '______' : line.map(() => '□').join(' ')
+            return [
+              ...prefix,
+              new TextRun({
+                text,
+                font: 'Arial',
+                size: label === '____' ? 16 : 26,
+                break: i && !prefix.length ? 1 : 0,
+              }),
+            ]
+          }),
+        })
+        return cell(p.dayWidth, [marks], lines.length ? l.accent : undefined)
       })
       return row([...text, ...days], b.height)
     })

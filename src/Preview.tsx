@@ -1,19 +1,18 @@
 import { useState, useRef, useLayoutEffect, type CSSProperties } from 'react'
 import { Minus, Plus, ArrowLeftRight, ScanEye } from 'lucide-react'
-import { planned, type Layout, type Sheet } from './model'
+import { type Layout } from './model'
 import { fontStack, ink, type Plan } from './pages'
 
 const px = 96 / 25.4
 const mm = (n: number) => n + 'mm'
 type Props = {
-  sheet: Sheet
   l: Layout
   p: Plan | null
   custom?: { pages: React.ReactNode[]; notice: string }
   error: string
   resize?: (index: number, value: number) => void
 }
-export function Preview({ custom, sheet, l, p, error, resize }: Props) {
+export function Preview({ custom, l, p, error, resize }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const [fit, setFit] = useState(0.7)
   const [zoom, setZoom] = useState<number>()
@@ -201,31 +200,29 @@ export function Preview({ custom, sheet, l, p, error, resize }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {page.bands.map(({ row, cells, height, offset }, i) => (
+                  {page.bands.map(({ cells, height, marks }, i) => (
                     <tr key={i} style={{ height: mm(height) }}>
                       {cells.map((cell, j) => (
                         <td key={j}>{cell.join('\n')}</td>
                       ))}
-                      {page.days.map((day) => {
-                        const active = row && !offset && planned(sheet, row, day)
-                        return (
-                          <td key={day} className={active ? 'plan' : ''}>
-                            {active && (
-                              <div
-                                className="checks"
-                                style={{
-                                  gridTemplateColumns:
-                                    'repeat(' + Math.min(p.perLine, row.times) + ',4.5mm)',
-                                }}
-                              >
-                                {Array.from({ length: row.times }, (_, k) => (
-                                  <i key={k} />
-                                ))}
-                              </div>
-                            )}
-                          </td>
-                        )
-                      })}
+                      {marks.map((lines, k) => (
+                        <td key={k} className={lines.length ? 'plan' : ''}>
+                          {lines.map((line, n) => (
+                            <div className="checks" key={n}>
+                              {line.map((mark, m) =>
+                                mark === '____' ? (
+                                  <span key={m}>______</span>
+                                ) : (
+                                  <span key={m}>
+                                    {mark}
+                                    <i />
+                                  </span>
+                                ),
+                              )}
+                            </div>
+                          ))}
+                        </td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>

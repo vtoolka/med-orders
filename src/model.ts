@@ -1,3 +1,4 @@
+import type { Form } from './photo/types'
 import { z } from 'zod'
 
 export const uid = () => crypto.randomUUID() as string
@@ -57,6 +58,8 @@ const layoutSchema = z.strictObject({
   line: color,
   weight: integer(1, 6),
   height: integer(8, 20),
+  blankRows: integer(0, 30).optional(),
+  signatureLine: z.boolean().optional(),
   margin: integer(6, 18),
   width: integer(55, 155),
   fields: z
@@ -91,6 +94,8 @@ export function basic(name = 'Базовый', key = uid()): Layout {
     line: '#98aecb',
     weight: 2,
     height: 11,
+    blankRows: 3,
+    signatureLine: true,
     margin: 12,
     width: 103,
     fields: fieldKeys.map((key) => ({
@@ -106,17 +111,48 @@ export function basic(name = 'Базовый', key = uid()): Layout {
     })),
   }
 }
-export const orderSchema = z.strictObject({
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+const instructions = z.string().max(180)
+const regimen = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('fixed'), clocks: z.array(clock).min(1).max(24).refine(unique) }),
+  z.strictObject({ kind: z.literal('interval'), clock }),
+  z.strictObject({
+    kind: z.literal('prn'),
+    condition: instructions,
+    minimum: instructions,
+    maximum: integer(1, 999).optional(),
+  }),
+  z.strictObject({ kind: z.literal('once'), clock }),
+  z.strictObject({ kind: z.literal('event'), event: instructions.refine((s) => !!clean(s)) }),
+])
+const orderFields = z.strictObject({
   name: z
     .string()
     .max(450)
     .refine((s) => !!clean(s)),
   route: z.string().max(80),
-  times: integer(1, 24),
+  times: integer(1, 24).optional(),
+  regimen: regimen.optional(),
   days: integer(1, 3660),
 })
-export type Order = z.infer<typeof orderSchema>
-export type Row = Order & { id: string; start?: string }
+export type Order = z.infer<typeof orderFields>
+function valid(o: Order) {
+  const r = o.regimen
+  if (r?.kind === 'once' || r?.kind === 'event') return o.days === 1 && o.times === undefined
+  if (r?.kind === 'prn') return o.times === undefined
+  if (!o.times) return false
+  if (r?.kind === 'interval') return 1440 % o.times === 0
+  return !r || r.clocks.length === o.times
+}
+export const orderSchema = orderFields.refine(valid)
+export type Row = Order & {
+  id: string
+  start?: string
+  startTime?: string
+  // Original minute within the course -> new minute within the course.
+  edits?: Record<number, number>
+  cancelled?: number
+}
 export type Sheet = {
   date: string
   start?: string
@@ -127,13 +163,13 @@ export type Sheet = {
   extra: string
   rows: Row[]
 }
-export type Archive = { id: string; sheet: Sheet; layout: Layout }
+export type Archive = { id: string; sheet: Sheet; layout: Layout; photo?: { form: Form; name?: string } }
 export const backup = z
   .strictObject({
     version: z.literal(1),
     current: id,
     layouts: z.array(layoutSchema).min(1),
-    library: z.array(orderSchema.extend({ id })),
+    library: z.array(orderFields.extend({ id }).refine(valid)),
     sets: z.array(z.strictObject({ id, name: required, items: z.array(id).refine(unique) })),
   })
   .refine((d) => {
@@ -150,13 +186,31 @@ export function fresh(): Settings {
   const layout = basic()
   return { version: 1, current: layout.id, layouts: [layout], sets: [], library: [] }
 }
+// The allowlist keeps patient dates, shifts and cancellations out of template backups.
+function normalized({ name, route, times, days, regimen }: Order): Order {
+  const result: Order = { name: clean(name), route: clean(route), days }
+  if (times !== undefined) result.times = times
+  if (regimen) {
+    const r = structuredClone(regimen)
+    if (r.kind === 'fixed') r.clocks.sort()
+    if (r.kind === 'event') r.event = clean(r.event)
+    if (r.kind === 'prn') {
+      r.condition = clean(r.condition)
+      r.minimum = clean(r.minimum)
+    }
+    result.regimen = r
+  }
+  return result
+}
+export function template(o: Order) {
+  return orderSchema.parse(normalized(o))
+}
 export function signature(o: Order) {
-  return JSON.stringify([clean(o.name), clean(o.route), o.times, o.days])
+  return JSON.stringify(normalized(o))
 }
 export function register(data: Settings, o: Order, setId?: string) {
   const existing = data.library.find((i) => signature(i) === signature(o))
-  const { name, route, times, days } = o
-  const item = existing ?? { name: clean(name), route: clean(route), times, days, id: uid() }
+  const item = existing ?? { ...template(o), id: uid() }
   return {
     ...data,
     library: existing ? data.library : [...data.library, item],
@@ -171,7 +225,7 @@ export function append(rows: Row[], items: Order[]) {
   for (const item of items) {
     const key = signature(item)
     if (!seen.has(key)) {
-      next.push({ ...item, id: uid() })
+      next.push({ ...template(item), id: uid() })
       seen.add(key)
     }
   }
@@ -188,8 +242,13 @@ export function localDate(now = new Date()) {
 export function blank(): Sheet {
   return { doctor: '', date: localDate(), patient: '', card: '', payment: '', extra: '', rows: [] }
 }
-export function snapshot(sheet: Sheet, layout: Layout): Archive {
-  return structuredClone({ id: uid(), sheet, layout })
+export function snapshot(sheet: Sheet, layout: Layout, photo?: Archive['photo']): Archive {
+  return structuredClone({
+    id: uid(),
+    sheet,
+    layout: { ...layout, blankRows: layout.blankRows ?? 3 },
+    photo,
+  })
 }
 export function dayOf(date: string) {
   return Date.parse(date + 'T00:00:00Z') / 86400000
@@ -207,8 +266,4 @@ export function calendar(day: number) {
     label: russian(d.toISOString().slice(0, 10)).slice(0, 5),
     weekday: ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][d.getUTCDay()],
   }
-}
-export function planned(sheet: Sheet, row: Row, day: number) {
-  const diff = day - first(sheet, row)
-  return diff >= 0 && diff < row.days
 }

@@ -16,10 +16,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out the tested photo import revision
+      - name: Check out the tested release revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: a1443cc09e8b86bdf861da139300c9caeb87962f
+          ref: 5f8ce87c930afbc16fba533d378625772e7da91b
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
